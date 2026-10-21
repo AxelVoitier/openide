@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 # System imports
+import logging
 from typing import TYPE_CHECKING, Any, TypeVar
 
 # Third-party imports
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
 K = TypeVar('K')
 PN = TypeVar('PN', bound='Node[Any, Any]')
 N = TypeVar('N', bound='Node[Any, Any]')
+
+_logger = logging.getLogger(__name__)
 
 
 class SyncChildren(Keys[K, PN, N], ChildFactory.Observer):
@@ -64,7 +67,7 @@ class SyncChildren(Keys[K, PN, N], ChildFactory.Observer):
     # OK, Match
     @override  # ChildFactory.Observer
     def refresh(self, *, immediate: bool) -> None:
-        print(f'SyncChildren.refresh: {self._active=}')
+        _logger.debug('SyncChildren.refresh: active=%s', self._active)
         if self._active:
             to_populate: MutableSequence[K] = []
             while not self.__factory._create_keys(to_populate):

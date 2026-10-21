@@ -822,6 +822,7 @@ class Keys(Generic[T, PN, N], Array[PN, N], ABC):
     def __apply_keys(self, new_keys: Sequence[Children.Entry]) -> None:
         def implementation() -> None:
             if not self.__keys_check(self, implementation):
+                _logger.warning('apply_keys did not pass check')
                 return
 
             self._entry_support._set_entries(new_keys)
