@@ -14,8 +14,9 @@ from __future__ import annotations
 # System imports
 import logging
 from contextlib import contextmanager
-from enum import Enum
-from typing import TYPE_CHECKING, cast, override
+from enum import Enum, IntEnum
+from types import NoneType, UnionType
+from typing import TYPE_CHECKING, Literal, Union, TypeVar, get_origin, overload, override
 
 # Third-party imports
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, Qt, Signal
@@ -32,9 +33,71 @@ if TYPE_CHECKING:
 
     from openide.nodes import Property, PropertySet
 
-__all__: Final = ('SheetModel',)
+__all__: Final = (
+    'PropertyRole',
+    'SheetModel',
+)
 
 _logger = logging.getLogger(__name__)
+
+
+class PropertyRole(IntEnum):
+    PropertyObject = Qt.ItemDataRole.UserRole
+    PropEnumClass = Qt.ItemDataRole.UserRole + 1
+    PropIsNullable = Qt.ItemDataRole.UserRole + 2
+
+    @overload
+    def data(
+        self: Literal[PropertyRole.PropertyObject],
+        item: QStandardItem | QModelIndex | QPersistentModelIndex,
+    ) -> Property[Any]: ...
+    @overload
+    def data(
+        self: Literal[PropertyRole.PropEnumClass],
+        item: QStandardItem | QModelIndex | QPersistentModelIndex,
+    ) -> type[Enum] | None: ...
+    @overload
+    def data(
+        self: Literal[PropertyRole.PropIsNullable],
+        item: QStandardItem | QModelIndex | QPersistentModelIndex,
+    ) -> bool | None: ...
+    def data(self, item: QStandardItem | QModelIndex | QPersistentModelIndex) -> Any:
+        return item.data(self)
+
+    @overload
+    def set_data(
+        self: Literal[PropertyRole.PropertyObject],
+        item: QStandardItem | QModelIndex | QPersistentModelIndex,
+        value: Property[Any],
+    ) -> None: ...
+    @overload
+    def set_data(
+        self: Literal[PropertyRole.PropEnumClass],
+        item: QStandardItem | QModelIndex | QPersistentModelIndex,
+        value: type[Enum],
+    ) -> None: ...
+    @overload
+    def set_data(
+        self: Literal[PropertyRole.PropIsNullable],
+        item: QStandardItem | QModelIndex | QPersistentModelIndex,
+        value: bool,  # noqa: FBT001
+    ) -> None: ...
+    def set_data(
+        self,
+        item: QStandardItem | QModelIndex | QPersistentModelIndex,
+        value: Any,
+    ) -> None:
+        item.setData(value, role=self)
+
+
+class _ValueItem(QStandardItem):
+    @override
+    def data(self, /, role: int = Qt.ItemDataRole.UserRole + 1) -> Any:
+        if role == Qt.ItemDataRole.EditRole:
+            prop = PropertyRole.PropertyObject.data(self)
+            return prop.value
+
+        return super().data(role)
 
 
 class SheetModel(AbstractSheetUser[QStandardItem, QStandardItem], QStandardItemModel):
@@ -43,10 +106,22 @@ class SheetModel(AbstractSheetUser[QStandardItem, QStandardItem], QStandardItemM
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.__currently_setting: set[Property[Any]] = set()
+        self.__expanded_memory: dict[str, bool] = {}
 
         super().__init__(*args, **kwargs)
 
         self.setColumnCount(2)
+
+    def expanded(self, index: QModelIndex) -> None:
+        item = self.itemFromIndex(index)
+        PropertyRole.PropertyObject.data(item)
+        prop = PropertyRole.PropertyObject.data(item)
+        self.__expanded_memory[prop.system_name] = True
+
+    def collapsed(self, index: QModelIndex) -> None:
+        item = self.itemFromIndex(index)
+        prop = PropertyRole.PropertyObject.data(item)
+        self.__expanded_memory[prop.system_name] = False
 
     # Runs only in the QObject thread
     @contextmanager
@@ -56,12 +131,13 @@ class SheetModel(AbstractSheetUser[QStandardItem, QStandardItem], QStandardItemM
         item.setEditable(False)
         if descr := prop_set.short_description:
             item.setData(descr, Qt.ItemDataRole.ToolTipRole)
+        item.setData(prop_set, role=Qt.ItemDataRole.UserRole)
 
         yield item
 
-        self.appendRow(item)
-        self.section_span.emit(item.row(), QModelIndex(), True)  # noqa: FBT003
-        self.expand.emit(item.index(), True)  # noqa: FBT003
+        self.appendRow([item])
+        self.section_span.emit(item.row(), item.parent(), True)  # noqa: FBT003
+        self.expand.emit(item.index(), self.__expanded_memory.get(prop_set.system_name, True))
 
     # Runs only in the QObject thread
     @contextmanager
@@ -89,17 +165,10 @@ class SheetModel(AbstractSheetUser[QStandardItem, QStandardItem], QStandardItemM
         if descr:
             name_item.setData(descr, Qt.ItemDataRole.ToolTipRole)
 
-        value_item = QStandardItem()
-        value_item.setData(prop, role=Qt.ItemDataRole.UserRole)
+        value_item = _ValueItem()
+        self._set_meta_data(prop, value_item)
         if prop.can_read:
-            if prop.value_type is bool:
-                value_item.setCheckable(True)
-                value_item.setCheckState(self._get_display_value(prop))
-            else:
-                value_item.setData(self._get_display_value(prop), role=Qt.ItemDataRole.DisplayRole)
-        if descr:
-            name_item.setData(descr, Qt.ItemDataRole.ToolTipRole)
-        value_item.setEditable(prop.can_write)
+            self._set_value_data(prop, value_item)
 
         yield value_item
 
@@ -125,18 +194,72 @@ class SheetModel(AbstractSheetUser[QStandardItem, QStandardItem], QStandardItemM
         if prop in self.__currently_setting:
             return
 
-        item.setData(new_value, Qt.ItemDataRole.DisplayRole)
+        try:
+            self._set_value_data(prop, item)
+        except:
+            _logger.error('(%s) Update on %s failed, with item=%s', self, item._name, item)
 
-    def _get_display_value(self, prop: Property[Any]) -> Any:  # noqa: ANN401
-        value = prop.value
-        if value is None:
-            return ''
-        if isinstance(value, Enum):
-            return value.name
-        elif isinstance(value, bool):
-            return Qt.CheckState.Checked if value else Qt.CheckState.Unchecked
+    def _set_meta_data(self, prop: Property[Any], item: QStandardItem) -> None:
+        item.setData(prop, PropertyRole.PropertyObject)
+        item.setEditable(prop.can_write)
+        if prop.short_description:
+            item.setData(prop.short_description, Qt.ItemDataRole.ToolTipRole)
+
+        value_type: Any = prop.value_type
+        if isinstance(value_type, UnionType) or (get_origin(value_type) is Union):
+            for subtype in value_type.__args__:
+                if subtype is NoneType:
+                    item.setData(True, role=PropertyRole.PropIsNullable)
+                elif isinstance(subtype, TypeVar):
+                    subtype = subtype.__bound__  # noqa: PLW2901
+                if issubclass(subtype, Enum):
+                    item.setData(subtype, role=PropertyRole.PropEnumClass)
+
+        elif issubclass(value_type, Enum):
+            item.setData(value_type, role=PropertyRole.PropEnumClass)
+
+        elif value_type is bool:
+            item.setCheckable(True)
+
+    def _set_value_data(
+        self,
+        prop: Property[Any],
+        item: QStandardItem,
+        role: int | None = None,
+    ) -> None:
+        if item.isCheckable():
+            item.setData(
+                Qt.CheckState.Checked if prop.value else Qt.CheckState.Unchecked,
+                role if role is not None else Qt.ItemDataRole.CheckStateRole,
+            )
+
+        elif enum_cls := PropertyRole.PropEnumClass.data(item):
+            value = prop.value
+            if isinstance(value, Enum):
+                value = display_value = value.name
+            else:
+                try:
+                    value = display_value = enum_cls(value).name
+                except ValueError:  # Guess that should be the only relevant exception type?
+                    display_value = prop.display_value
+            # item.setData(
+            #     value,
+            #     role=role if role is not None else Qt.ItemDataRole.EditRole,
+            # )
+            item.setData(
+                display_value,
+                role=role if role is not None else Qt.ItemDataRole.DisplayRole,
+            )
+
         else:
-            return value
+            # item.setData(
+            #     prop.value,
+            #     role=role if role is not None else Qt.ItemDataRole.EditRole,
+            # )
+            item.setData(
+                prop.display_value,
+                role=role if role is not None else Qt.ItemDataRole.DisplayRole,
+            )
 
     @override
     def setData(
@@ -158,7 +281,7 @@ class SheetModel(AbstractSheetUser[QStandardItem, QStandardItem], QStandardItemM
             return super().setData(index, value, role)
 
         item = self.itemFromIndex(index)
-        prop = cast('Property[Any]', item.data(Qt.ItemDataRole.UserRole))
+        prop = PropertyRole.PropertyObject.data(item)
 
         if role == Qt.ItemDataRole.CheckStateRole:
             match Qt.CheckState(value):
@@ -187,6 +310,7 @@ class SheetModel(AbstractSheetUser[QStandardItem, QStandardItem], QStandardItemM
             _logger.exception('Error while attempting to set property %s', prop)
             return False
         else:
-            return super().setData(index, self._get_display_value(prop), role)
+            self._set_value_data(prop, item, role)
+            return True
         finally:
             self.__currently_setting.remove(prop)

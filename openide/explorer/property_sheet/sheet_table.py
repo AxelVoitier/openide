@@ -15,7 +15,8 @@ import logging
 from typing import TYPE_CHECKING, Any, cast, override
 
 # Third-party imports
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTreeView
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTreeView
 
 # Local imports
 from openide.explorer.property_sheet.editor_support import PropertyValueDelegate
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from typing import Final
 
     from PySide6.QtCore import QAbstractItemModel
+    from PySide6.QtGui import QContextMenuEvent
     from PySide6.QtWidgets import QAbstractItemDelegate
 
 __all__: Final = ('SheetTable',)
@@ -47,6 +49,18 @@ class SheetTable(QTreeView):
             | QAbstractItemView.EditTrigger.CurrentChanged,  # This one might be controversial
         )
 
+        self.__expand_all_action = QAction('Expand all', parent=self)
+        self.__expand_all_action.triggered.connect(self.expandAll)
+        self.__collapse_all_action = QAction('Collapse all', parent=self)
+        self.__collapse_all_action.triggered.connect(self.collapseAll)
+        self.__context_menu = QMenu()
+        self.__context_menu.addActions(
+            [
+                self.__expand_all_action,
+                self.__collapse_all_action,
+            ],
+        )
+
     @override  # QTreeView
     def model(self) -> SheetModel | None:  # pyright: ignore[reportIncompatibleMethodOverride]
         return cast('SheetModel', super().model())
@@ -58,6 +72,8 @@ class SheetTable(QTreeView):
             raise TypeError(msg)
 
         if (current_model := self.model()) is not None:
+            self.expanded.disconnect(current_model.expanded)
+            self.collapsed.disconnect(current_model.collapsed)
             current_model.expand.disconnect(self.setExpanded)
             current_model.section_span.disconnect(self.setFirstColumnSpanned)
 
@@ -66,6 +82,8 @@ class SheetTable(QTreeView):
         if model is not None:
             model.section_span.connect(self.setFirstColumnSpanned)
             model.expand.connect(self.setExpanded)
+            self.expanded.connect(model.expanded)
+            self.collapsed.connect(model.collapsed)
 
     @property
     def value_delegate(self) -> QAbstractItemDelegate:
@@ -78,3 +96,8 @@ class SheetTable(QTreeView):
     def value_delegate(self, delegate: QAbstractItemDelegate) -> None:
         self.__value_delegate = delegate
         self.setItemDelegateForColumn(1, delegate)
+
+    @override  # QWidget
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        self.__context_menu.exec(self.viewport().mapToGlobal(event.pos()))
+        event.accept()
