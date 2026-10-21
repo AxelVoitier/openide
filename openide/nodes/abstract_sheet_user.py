@@ -61,7 +61,7 @@ class AbstractSheetUser(
         self.__remove_property_set_signal.connect(self.__remove_property_set)  # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
         self.__add_property_signal.connect(self.__add_property)  # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
         self.__remove_property_signal.connect(self.__remove_property)  # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
-        self.__on_property_event_signal.connect(self._on_property_event)  # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
+        self.__property_event_signal.connect(self.__property_event)  # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
 
     @property
     def show_expert(self) -> bool:
@@ -252,7 +252,7 @@ class AbstractSheetUser(
 
         with self._on_adding_property(prop, parent_item) as item:
             self.__prop_to_item[prop] = item
-            prop.listeners += self.__prop_event
+            prop.listeners += self.__prop_event_callback
 
     # Runs only in the QObject thread
     def _accept_property(self, prop: Property[Any]) -> bool:
@@ -276,7 +276,7 @@ class AbstractSheetUser(
             return
 
         with self._on_removing_property(prop, self.__prop_to_item[prop]):
-            prop.listeners -= self.__prop_event
+            prop.listeners -= self.__prop_event_callback
             del self.__prop_to_item[prop]
 
     # Runs only in the QObject thread
@@ -290,17 +290,42 @@ class AbstractSheetUser(
         return self.__prop_to_item[prop]
 
     # Can run in any thread
-    def __prop_event(
+    def __prop_event_callback(
         self,
         prop: Property[Any],
         attr_name: str,
         old_value: Any | None,  # noqa: ANN401
         new_value: Any,  # noqa: ANN401
     ) -> None:
-        item = self.__prop_to_item[prop]
-        self.__on_property_event_signal.emit(prop, attr_name, old_value, new_value, item)
+        # NB: It is realistically possible that the property gets removed between
+        # this emit call and the actual realisation of the call in the QObject thread.
+        # Eg. when user change views, but the old view was using frequently refreshing properties.
+        # If we were to "preload" the item right now, and call the user _on_property_event
+        # later through a signal, it would then lead to a race condition where the user
+        # call would end up using a deleted item.
+        # To avoid that, we do that gymnastic in a trampoline call here (__property_event),
+        # where we will be silently filtering out that case.
+        # This should avoid having to use locks by instead reusing the fact that QObject
+        # thread should process its signals somewhat sequentially (and at least "atomically").
+        # One assumption we are making here is that it is fine for a sheet user to miss
+        # a property event for a property that gets removed anyway.
+        self.__property_event_signal.emit(prop, attr_name, old_value, new_value)
 
-    __on_property_event_signal = Signal(Property, str, object, object, object)
+    __property_event_signal = Signal(Property, str, object, object)
+
+    # Runs only in the QObject thread
+    def __property_event(
+        self,
+        prop: Property[Any],
+        attr_name: str,
+        old_value: Any | None,  # noqa: ANN401
+        new_value: Any,  # noqa: ANN401
+    ) -> None:
+        if (item := self.__prop_to_item.get(prop)) is None:
+            # Silently filtering out the case of the property that gets deleted since
+            # we had been registered for execution in the QObject thread.
+            return
+        self._on_property_event(prop, attr_name, old_value, new_value, item)
 
     # Runs only in the QObject thread
     @abstractmethod
