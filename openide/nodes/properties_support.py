@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 # System imports
+import logging
 import typing
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from functools import partial
-from itertools import islice
+from itertools import islice, zip_longest
+from types import UnionType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -23,7 +25,10 @@ from typing import (
     Protocol,
     Self,
     TypeVar,
+    Union,
     cast,
+    get_args,
+    get_origin,
     overload,
     override,
     runtime_checkable,
@@ -59,6 +64,8 @@ __all__: Final = (
     'SetterProtocol',
     'WriteOnlyProperty',
 )
+
+_logger = logging.getLogger(__name__)
 
 
 class PropertySupport(Property[VT], Generic[VT]):
@@ -206,21 +213,55 @@ SetterProtocol: TypeAlias = Callable[[VT], None]
 DVT = TypeVar('DVT')
 
 
+def _get_func_globals(obj: Callable[..., Any]) -> dict[str, Any]:
+    """Returns the globals used to declare/build a function, taking care of
+    adding the __type_params__ to it, in particular the one of an owner instance.
+
+    When we try to get type hints on a function, if that function is a bound method
+    on a class that uses generics parameters with the new syntax added in 3.12,
+    those generic type params are not present in the globals that get_type_hints()
+    can autodetect. And sadly, because the type params are on the enclosing class
+    and not the method itself, get_type_hints() do not find them, and that result in NameError.
+
+    So, just for that one case, we need to autodetect the globals ourself like
+    get_type_hints() would do, and do the manipulation around type params that it does.
+    This function does that, and its result is intended to be passed to get_type_hints()
+    to give it an explicit pre-manipulated globals rather than let it do it.
+    """
+
+    # Extracted from typing.get_type_hints() code, focused only on the function case
+    nsobj = obj
+    while hasattr(nsobj, '__wrapped__'):
+        nsobj = nsobj.__wrapped__
+    globalns = dict(getattr(nsobj, '__globals__', {}))
+
+    # Do the merging of type params. If it is a bound method, we fetch the type params
+    # of the owner instance.
+    type_params = list(getattr(obj, '__type_params__', ()))
+    if owner := getattr(obj, '__self__', None):
+        type_params += getattr(owner, '__type_params__', ())
+
+    # Do the globals manipulations like typing.ForwardRef._evaluate() does.
+    for param in type_params:
+        param_name = param.__name__
+        if param_name not in globalns:
+            globalns[param_name] = param
+
+    return globalns
+
+
 def _get_return_type(func: Callable[..., Any] | None) -> type | None:
     if func is None:
         return None
-    type_hints = typing.get_type_hints(func)
-    if 'return' not in type_hints:
-        return None
-    return type_hints['return']
+    type_hints = typing.get_type_hints(func, _get_func_globals(func))
+    return type_hints.get('return', None)
 
 
 def _get_last_arg_type(func: Callable[..., Any] | None, n: int = 0) -> type | None:
     if func is None:
         return None
-    type_hints = typing.get_type_hints(func)
-    if 'return' in type_hints:
-        del type_hints['return']
+    type_hints = typing.get_type_hints(func, _get_func_globals(func))
+    type_hints.pop('return', None)
     if not type_hints:
         return None
     return next(islice(reversed(type_hints.values()), n, n + 1))
@@ -276,21 +317,217 @@ class GetterSetterProperty(Property[VT]):
                 finally:
                     instance._firing = False
 
-    @staticmethod
+    @classmethod
+    def _extract_generics_map(cls, instance: Any) -> tuple[dict[Any, Any], dict[Any, None]]:  # noqa: ANN401
+        """Returns a mapping of generic types to the type they resolve too.
+
+        The mapping is a direct association. Ie. you might just get another generic type
+        instead of a concrete type. Use _resolve_generic() to do that resolution recursively.
+
+        If the provided instance did not had all the generic types properly specified
+        at instantiation, it will obviously not be possible to fully resolve it.
+        In such case it will resolve (using _resolve_generic()) to the latest generic
+        type it can.
+
+        NB: This function actually return a second element in a tuple. This is because
+        it is a recursive function, and it uses that second element to pass around
+        the list of parameters of sub calls.
+        Final users of this function may safely discard it.
+        """
+
+        # The principle of this function is to traverse the hierarchy of classes
+        # of an instance to collect all the generic types it uses (ie. parameters),
+        # and how they associate to other types (generic or concrete) along the way
+        # (ie. args).
+
+        # We traverse the hierarchy with a recursive DFS algo. That mean we collect
+        # the generic types and their association from the bottom. And we resolve
+        # them as we backtrack upwards.
+        # Note that this hierarchy is organised such that the root, coming from
+        # the instance, is actually of the final child class. Whereas the deepest
+        # element in the hierarchy are of the most parent/base class. Hence why DFS
+        # is used here, to actually resolve from the parents/bases to the child/leaves.
+
+        # The logic for traversing the hierarchy is to look at attributes __orig_class__,
+        # or __origin__, or __orig_bases__.
+        # __orig_class__ is used when the type specialisation is given at instantiation
+        # time (eg. MyClass[AType](...)). Since it pretty much repeats the hierarchy
+        # found in __orig_bases__, we give it more priority because it actually contains
+        # the __args__ information we are looking for in that case.
+
+        # __orig_bases__ is a tuple of types (quite possibly GenericAlias themselves)
+        # that basically map to the class own direct bases. We traverse them in order,
+        # merging their generics_map together, and collecting their sub parameters
+        # in sequence (order matters here, to be able to map these parameters to
+        # given __args__).
+
+        # If there are no __orig_class__ or __orig_bases__, we try to process __origin__.
+        # Note that it was only experimentally seen that when there is an __origin__
+        # there does not seem to be an __orig_class__ or __orig_bases__. But I have not
+        # found an explicit specification making that a rule.
+        # __origin__ is found when we are currently treating a GenericAlias. This is often
+        # when __args__ are also specified, allowing us to do the mapping.
+        # Though, sometimes, they just reference the __parameters__ themselves
+        # (eg. when you have a "leaf" Generic[Type, ...] in a class bases).
+
+        # If none of those are specified, then it is just a non-parametrised base type.
+
+        if orig_class := getattr(instance, '__orig_class__', None):
+            sub_generics_map, sub_parameters = cls._extract_generics_map(orig_class)
+        elif orig_bases := getattr(instance, '__orig_bases__', None):
+            sub_generics_map: dict[Any, Any] = {}
+            sub_parameters: dict[Any, None] = {}
+            for base in orig_bases:
+                sub_sub_generics_map, sub_sub_parameters = cls._extract_generics_map(base)
+                sub_generics_map |= sub_sub_generics_map
+                sub_parameters |= sub_sub_parameters
+        elif origin := getattr(instance, '__origin__', None):
+            sub_generics_map, sub_parameters = cls._extract_generics_map(origin)
+        else:
+            sub_generics_map: dict[Any, Any] = {}
+            sub_parameters: dict[Any, None] = {}
+
+        # Now we are in the backtracking part of DFS algo.
+
+        # We firstly initialise our own parameters with a collection from __parameters__.
+        # We need it to be an insertion-ordered set-like sequence (because of the
+        # merging done above in the case of __orig_bases__).
+        # Therefore, we use a dictionary with None values.
+        parameters: dict[Any, None] = dict.fromkeys(getattr(instance, '__parameters__', ()))
+
+        # As for generics_map itself, we just initialise it as a copy of our own parameters
+        # dict. And then, we simply merge the sub generics_map into ours
+        generics_map: dict[Any, Any] = dict(parameters)
+        generics_map |= sub_generics_map
+
+        if args := getattr(instance, '__args__', None):
+            # If we have __args__, this is when the mapping actually happens.
+            # The logic is that __args__ maps one-to-one to the parameters we
+            # collected from sub calls (ie. super in the class hierarchy).
+
+            for arg, param in zip_longest(args, sub_parameters):
+                if param is None:
+                    # If we have more args than sub parameters, it's usually a case
+                    # of encountering a Generic[Type, ...] in the bases declaration.
+                    # In that case, the sub calls on __origin__ yield no sub parameters
+                    # at all. So, we expect that these given args are our own parameters.
+                    # We store them in the map as same key-value. They can later be
+                    # specialised by an upward (ie. backtracking) call.
+                    if arg not in parameters:
+                        msg = (
+                            f'While inspecting {instance!r}, which has {args=} and '
+                            f'parameters={tuple(parameters)}, we expect {arg=} that '
+                            'does not corresponds to any sub parameters '
+                            f'(where sub_parameters={tuple(sub_parameters)}) to instead '
+                            'be one of its own parameter'
+                        )
+                        raise TypeError(msg)
+
+                    generics_map[arg] = arg
+
+                elif arg is None:
+                    # If we have more parameters than args, then I don't know what
+                    # that case could be. Never encountered it, and does not make much sense?
+                    msg = 'Unhandled case'
+                    raise RuntimeError(msg)
+
+                else:
+                    # Most normal case, map a sub parameter to our given arg.
+                    generics_map[param] = arg
+
+        return generics_map, parameters
+
+    @classmethod
     def _guess_getset_type(
+        cls,
         getter: Callable[..., Any] | None,
         setter: Callable[..., None] | None,
-    ) -> type | None:
-        value_type = _get_return_type(getter)
+        generics_map: dict[Any, Any] | None = None,
+    ) -> type[Any] | None:
+        """Given a getter or setter function, try to figure out the type of data they handle.
+
+        If the type is a generic, we will try to resolve it with the provided mapping.
+        """
+
+        source = getter
+        value_type = _get_return_type(source)
         if value_type is None:
-            value_type = _get_last_arg_type(setter)
-        return value_type
+            source = setter
+            value_type = _get_last_arg_type(source)
+
+        return cls._resolve_all_generics(value_type, generics_map)
+
+    @staticmethod
+    def _resolve_generic(type_: Any, generics_map: dict[Any, Any]) -> Any:  # noqa: ANN401
+        """Given a map of generic types, recursively resolve how a particular
+        generic type resolve to a possible concrete type."""
+
+        result = type_
+        while (result := generics_map.get(type_, result)) != type_:
+            type_ = result
+        return result
+
+    @classmethod
+    def _resolve_all_generics(
+        cls,
+        value_type: type[Any] | None,
+        generics_map: dict[Any, Any] | None = None,
+    ) -> type[Any] | None:
+
+        # _logger.info(
+        #     'For %s, got type %s, origin is %s, is union %s, is union type %s',
+        #     getter,
+        #     value_type,
+        #     get_origin(value_type),
+        #     get_origin(value_type) is Union,
+        #     get_origin(value_type) is UnionType,
+        # )
+
+        generics_map = generics_map or {}
+        if type(value_type) is TypeVar:
+            # _logger.info('We have a TypeVar, extracting its actual value')
+            return cls._resolve_generic(value_type, generics_map)
+
+        elif get_origin(value_type) in (Union, UnionType):
+            # In case of an Union, we try to resolve each element
+            # for possible TypeVar, and reconstruct another Union out of it.
+            # NB/Caveat: As of now, this is not recursive (ie. assume the
+            # Union is actually flattened out, and does not contain more
+            # complex types in it).
+
+            args: list[Any] = []
+            try:
+                for arg in get_args(value_type):
+                    if type(arg) is TypeVar:
+                        # args.append(generics_map.get(arg.__name__, arg))
+                        args.append(cls._resolve_generic(arg, generics_map))
+                        # _logger.info(
+                        #     'We have a TypeVar %s in a union, its actual value is %s',
+                        #     arg,
+                        #     args[-1],
+                        # )
+                    else:
+                        args.append(arg)
+
+                result = Union[*args]
+                # _logger.info('Final Union value: %s', result)
+                return result
+            except:
+                _logger.exception('Unexpected situation')
+                raise
+
+        else:
+            # NB/Caveat: Not currently handling more complex cases like
+            # collections with parametrised types.
+            # _logger.info('Returning it as %s', value_type)
+            return value_type
 
     def __init__(
         self,
         value_getter: GetterProtocol[VT] | None = None,
         value_setter: SetterProtocol[VT] | None = None,
         value_type: type[VT] | None = None,
+        generics_map: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         if not value_getter and not value_setter:
@@ -306,7 +543,15 @@ class GetterSetterProperty(Property[VT]):
             raise TypeError(msg)
 
         if value_type is None:
-            value_type = self._guess_getset_type(value_getter, value_setter)
+            if generics_map is None:
+                # If the provided getter or setter are bound methods,
+                # try to extract the generics map from their owner instance
+                owner = getattr(value_getter, '__self__', None)
+                owner = owner or getattr(value_setter, '__self__', None)
+                if owner:
+                    generics_map, _ = self._extract_generics_map(owner)
+
+            value_type = self._guess_getset_type(value_getter, value_setter, generics_map)
 
         if value_type is None:
             msg = 'Value type is not provided, and it was not possible to guess it'
@@ -454,7 +699,9 @@ class _DescriptorPropertyMixins(GetterSetterProperty[VT]):
             if isinstance(descriptor, property):
                 guess_type_getter = descriptor.fget
                 guess_type_setter = descriptor.fset
-            value_type = self._guess_getset_type(guess_type_getter, guess_type_setter)
+
+            generics_map, _ = self._extract_generics_map(instance)
+            value_type = self._guess_getset_type(guess_type_getter, guess_type_setter, generics_map)
 
         if value_type is None:
             msg = 'Value type is not provided, and it was not possible to guess it'
@@ -609,6 +856,7 @@ class _IndexedGetterSetterPropertyMixins(IndexedProperty[VT, KT, IT]):
         indexed_setter: IndexedSetterProtocol[KT, IT] | None = None,
         index_type: type[KT] | None = None,
         item_type: type[IT] | None = None,
+        generics_map: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         if not indexed_getter and not indexed_setter:
@@ -631,7 +879,11 @@ class _IndexedGetterSetterPropertyMixins(IndexedProperty[VT, KT, IT]):
             raise ValueError(msg)
 
         if item_type is None:
-            item_type = GetterSetterProperty._guess_getset_type(indexed_getter, indexed_setter)
+            item_type = GetterSetterProperty._guess_getset_type(
+                indexed_getter,
+                indexed_setter,
+                generics_map,
+            )
 
         if item_type is None:
             msg = 'Item type is not provided, and it was not possible to guess it'

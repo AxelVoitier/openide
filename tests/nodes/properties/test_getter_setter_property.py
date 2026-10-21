@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 # System imports
+from enum import IntEnum
+import sys
 from copy import copy
-from typing import Any
+from typing import Any, Generic, TypeAlias, TypeVar, get_type_hints
 
 # Third-party imports
 import pytest
@@ -210,3 +212,163 @@ def test_no_type_hint() -> None:
     ro.set_attr(41)
     check(prop, 41)
     check(cloned_prop, 41)
+
+
+# Testing it can also handles generic types, by detecting them and resolving their association
+# to whatever concrete type (if any) it is being parametrised with.
+
+
+T = TypeVar('T')
+
+
+class ParametrisedType(Generic[T]):
+    def __init__(self, init: T) -> None:
+        super().__init__()
+
+        self.__attr = init
+
+    def get_attr(self) -> T:
+        return self.__attr
+
+    def set_attr(self, value: T) -> None:
+        self.__attr = value
+
+
+class ParametrisedTypeInt1Level(ParametrisedType[int]):
+    pass
+
+
+class ParametrisedTypeIntermediate(ParametrisedType[T]):
+    pass
+
+
+class ParametrisedTypeInt2Levels(ParametrisedTypeIntermediate[int]):
+    pass
+
+
+ParametrisedTypeAliasInt: TypeAlias = ParametrisedType[int]
+
+
+class AnIntEnum(IntEnum):
+    A = 0
+
+
+class ParametrisedTypeIntEnum1Level(ParametrisedType[AnIntEnum]):
+    pass
+
+
+class ParametrisedTypeIntEnum2Levels(ParametrisedTypeIntermediate[AnIntEnum]):
+    pass
+
+
+ParametrisedTypeAliasIntEnum: TypeAlias = ParametrisedType[AnIntEnum]
+
+
+class ParametrisedTypeOptionalIntEnum1Level(ParametrisedType[AnIntEnum | None]):
+    pass
+
+
+class ParametrisedTypeOptionalIntEnum2Levels(ParametrisedTypeIntermediate[AnIntEnum | None]):
+    pass
+
+
+ParametrisedTypeAliasOptionalIntEnum: TypeAlias = ParametrisedType[AnIntEnum | None]
+
+
+FIXTURE_PARAMETRISED_TYPE = [
+    # int
+    (ParametrisedTypeInt1Level(83), int),
+    (ParametrisedTypeInt2Levels(83), int),
+    (ParametrisedTypeAliasInt(83), int),
+    (ParametrisedType[int](83), int),
+    (ParametrisedTypeIntermediate[int](83), int),
+    # AnIntEnum
+    (ParametrisedTypeIntEnum1Level(AnIntEnum.A), AnIntEnum),
+    (ParametrisedTypeIntEnum2Levels(AnIntEnum.A), AnIntEnum),
+    (ParametrisedTypeAliasIntEnum(AnIntEnum.A), AnIntEnum),
+    (ParametrisedType[AnIntEnum](AnIntEnum.A), AnIntEnum),
+    (ParametrisedTypeIntermediate[AnIntEnum](AnIntEnum.A), AnIntEnum),
+    # AnIntEnum | None
+    (ParametrisedTypeOptionalIntEnum1Level(AnIntEnum.A), AnIntEnum | None),
+    (ParametrisedTypeOptionalIntEnum2Levels(AnIntEnum.A), AnIntEnum | None),
+    (ParametrisedTypeAliasOptionalIntEnum(AnIntEnum.A), AnIntEnum | None),
+    (ParametrisedType[AnIntEnum | None](AnIntEnum.A), AnIntEnum | None),
+    (ParametrisedTypeIntermediate[AnIntEnum | None](AnIntEnum.A), AnIntEnum | None),
+]
+
+
+if sys.version_info >= (3, 12):
+    # The new generics syntax introduce enough discrepancies in how it works internally,
+    # and special treatments for us that it warrants having dedicated tests for it.
+
+    class ParametrisedTypeNewSyntax[T2]:
+        def __init__(self, init: T2) -> None:
+            super().__init__()
+
+            self.__attr = init
+
+        def get_attr(self) -> T2:
+            return self.__attr
+
+        def set_attr(self, value: T2) -> None:
+            self.__attr = value
+
+    class ParametrisedTypeNewSyntaxInt1Level(ParametrisedTypeNewSyntax[int]):
+        pass
+
+    class ParametrisedTypeNewSyntaxIntermediate[T2](ParametrisedTypeNewSyntax[T2]):
+        pass
+
+    class ParametrisedTypeNewSyntaxInt2Levels(ParametrisedTypeNewSyntaxIntermediate[int]):
+        pass
+
+    ParametrisedTypeNewSyntaxAliasInt: TypeAlias = ParametrisedTypeNewSyntax[int]
+
+    class ParametrisedTypeNewSyntaxIntEnum1Level(ParametrisedTypeNewSyntax[AnIntEnum]):
+        pass
+
+    class ParametrisedTypeNewSyntaxIntEnum2Levels(ParametrisedTypeNewSyntaxIntermediate[AnIntEnum]):
+        pass
+
+    ParametrisedTypeNewSyntaxAliasIntEnum: TypeAlias = ParametrisedTypeNewSyntax[AnIntEnum]
+
+    class ParametrisedTypeNewSyntaxOptionalIntEnum1Level(
+        ParametrisedTypeNewSyntax[AnIntEnum | None],
+    ):
+        pass
+
+    class ParametrisedTypeNewSyntaxOptionalIntEnum2Levels(
+        ParametrisedTypeNewSyntaxIntermediate[AnIntEnum | None],
+    ):
+        pass
+
+    ParametrisedTypeNewSyntaxAliasOptionalIntEnum: TypeAlias = ParametrisedTypeNewSyntax[
+        AnIntEnum | None
+    ]
+
+    FIXTURE_PARAMETRISED_TYPE += [  # pyright: ignore[reportConstantRedefinition]
+        # Int
+        (ParametrisedTypeNewSyntaxInt1Level(83), int),
+        (ParametrisedTypeNewSyntaxInt2Levels(83), int),
+        (ParametrisedTypeNewSyntaxAliasInt(83), int),
+        (ParametrisedTypeNewSyntax[int](83), int),
+        (ParametrisedTypeNewSyntaxIntermediate[int](83), int),
+        # AnIntEnum
+        (ParametrisedTypeNewSyntaxIntEnum1Level(AnIntEnum.A), AnIntEnum),
+        (ParametrisedTypeNewSyntaxIntEnum2Levels(AnIntEnum.A), AnIntEnum),
+        (ParametrisedTypeNewSyntaxAliasIntEnum(AnIntEnum.A), AnIntEnum),
+        (ParametrisedTypeNewSyntax[AnIntEnum](AnIntEnum.A), AnIntEnum),
+        (ParametrisedTypeNewSyntaxIntermediate[AnIntEnum](AnIntEnum.A), AnIntEnum),
+        # AnIntEnum | None
+        (ParametrisedTypeNewSyntaxOptionalIntEnum1Level(AnIntEnum.A), AnIntEnum | None),
+        (ParametrisedTypeNewSyntaxOptionalIntEnum2Levels(AnIntEnum.A), AnIntEnum | None),
+        (ParametrisedTypeNewSyntaxAliasOptionalIntEnum(AnIntEnum.A), AnIntEnum | None),
+        (ParametrisedTypeNewSyntax[AnIntEnum | None](AnIntEnum.A), AnIntEnum | None),
+        (ParametrisedTypeNewSyntaxIntermediate[AnIntEnum | None](AnIntEnum.A), AnIntEnum | None),
+    ]
+
+
+@pytest.mark.parametrize(('obj', 'expected_type'), FIXTURE_PARAMETRISED_TYPE)
+def test_detect_parametrised(obj: ParametrisedType[Any], expected_type: type[Any]) -> None:
+    prop = GetterSetterProperty(obj.get_attr)
+    assert prop.value_type == expected_type
