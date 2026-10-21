@@ -433,6 +433,18 @@ class RightPanelLocation(Location):
 
 
 @Location.Registration(
+    name='under-right-panel',
+    kind='dock',
+    paths=[
+        LocationPathConfig(orientation='horizontal', index=50),
+        LocationPathConfig(orientation='vertical', index=50),
+    ],
+)
+class UnderRightPanelLocation(Location):
+    pass
+
+
+@Location.Registration(
     name='top-panel',
     kind='dock',
     paths=[LocationPathConfig(orientation='vertical', index=-50)],
