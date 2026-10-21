@@ -14,6 +14,7 @@ from lookups import Convertor, GenericLookup, InstanceContent, ProxyLookup
 
 # Local imports
 from openide.lookup.egg_info import EggInfoLookup
+from openide.processing.qexecutor import QSingleShotExecutor
 from openide.utils import MetaClassResolver, SingletonMeta
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ class MainLookup(MetaClassResolver(ProxyLookup, extra_metas=[SingletonMeta])):
         super().__init__()
 
         self._egg_info_lookup = EggInfoLookup('services')
-        self._instance_content = InstanceContent()
+        self._instance_content = InstanceContent(notify_in=QSingleShotExecutor())
         self.register(self)
         self._instance_lookup = GenericLookup(self._instance_content)
 
