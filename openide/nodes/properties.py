@@ -606,6 +606,10 @@ class Property(FeatureDescriptor, Generic[VT], ABC):
         - value_type: The type for this property value.
         """
         self.__type = value_type
+        self.__display_format = '{self.value!s}'
+        self.__min: VT | None = None
+        self.__max: VT | None = None
+        self.__unit: str | None = None
 
         super().__init__(**kwargs)
 
@@ -636,6 +640,42 @@ class Property(FeatureDescriptor, Generic[VT], ABC):
     @abstractmethod
     def value(self, value: VT) -> None:
         raise NotImplementedError  # pragma: no cover
+
+    @property
+    def display_value(self) -> str:
+        return self.__display_format.format(self=self)
+
+    @observable_property
+    def display_format(self) -> str:
+        return self.__display_format
+
+    @display_format.setter
+    def display_format(self, value: str) -> None:
+        self.__display_format = value
+
+    @observable_property
+    def min(self) -> VT | None:
+        return self.__min
+
+    @min.setter
+    def min(self, value: VT | None) -> None:
+        self.__min = value
+
+    @observable_property
+    def max(self) -> VT | None:
+        return self.__max
+
+    @max.setter
+    def max(self, value: VT | None) -> None:
+        self.__max = value
+
+    @observable_property
+    def unit(self) -> str | None:
+        return self.__unit
+
+    @unit.setter
+    def unit(self, value: str | None) -> None:
+        self.__unit = value
 
     @property
     @abstractmethod
