@@ -7,8 +7,11 @@
 # /!\ Be careful of what is included here (in terms of third-party dependencies),
 # as this gets imported during the integration/setup hooks.
 
-from openide.startup.main import IDEApplication
+from openide.startup.main import CustomLogLevel, IDEApplication, LogOptions, WindowGeometry
 
 __all__ = [
+    'CustomLogLevel',
     'IDEApplication',
+    'LogOptions',
+    'WindowGeometry',
 ]

@@ -4,7 +4,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 #
-# spell-checker:words
+# spell-checker:words renderable
 # spell-checker:ignore levelname
 
 from __future__ import annotations
@@ -12,8 +12,9 @@ from __future__ import annotations
 # System imports
 import logging
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 # Third-party imports
 from lookups import Lookup
@@ -24,31 +25,193 @@ from openide.services import PackageLifecycle
 from openide.utils import SingletonMeta
 
 if TYPE_CHECKING:
-    from typing import Final
+    from collections.abc import Callable, Iterable
+    from logging import LogRecord
+    from typing import Any, Final, Literal
 
-__all__: Final = ('IDEApplication',)
+    from PySide6.QtGui import QScreen
+    from PySide6.QtWidgets import QMainWindow
+    from rich.console import ConsoleRenderable
+    from rich.style import Style
+    from rich.table import Table
+    from rich.traceback import Traceback
+
+__all__: Final = (
+    'CustomLogLevel',
+    'IDEApplication',
+    'LogOptions',
+    'WindowGeometry',
+)
 
 _logger = logging.getLogger(__name__)
 
 
+# TODO: Loading from user config/saved state
+@dataclass(frozen=True, kw_only=True)
+class WindowGeometry:
+    mode: Literal['maximized', 'minimized', 'fullscreen'] | None = None
+    width: int | Callable[[QScreen], int] | None = (
+        lambda screen: screen.availableGeometry().width() // 3
+    )
+    height: int | Callable[[QScreen], int] | None = (
+        lambda screen: screen.availableGeometry().height() // 2
+    )
+    x: int | Callable[[QScreen], int] | None = None
+    y: int | Callable[[QScreen], int] | None = None
+
+    def show_window(self, window: QMainWindow) -> None:
+        screen = window.screen()
+
+        width = self.width(screen) if callable(self.width) else self.width
+        height = self.height(screen) if callable(self.height) else self.height
+        if (width is not None) or (height is not None):
+            window.resize(width or window.width(), height or window.height())
+
+        x = self.x(screen) if callable(self.x) else self.x
+        y = self.y(screen) if callable(self.y) else self.y
+        if (x is not None) or (y is not None):
+            window.move(x or window.x(), y or window.y())
+
+        match self.mode:
+            case 'maximized':
+                window.showMaximized()
+            case 'minimized':
+                window.showMinimized()
+            case 'fullscreen':
+                window.showFullScreen()
+            case _:
+                window.show()
+
+
+@dataclass(frozen=True)
+class CustomLogLevel:
+    level: int
+    name: str
+    style: Style | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class LogOptions:
+    log_format: str | None = None
+    default_log_level: int = logging.INFO
+    custom_log_levels: Iterable[CustomLogLevel] = field(default_factory=tuple)
+    rich_logging: bool = True
+    rich_handler_kwargs: dict[str, Any] | None = None
+
+    def setup_logger(self) -> None:
+        for log_level in self.custom_log_levels:
+            logging.addLevelName(log_level.level, log_level.name)
+        logging.basicConfig(level=self.default_log_level)
+
+        logger = logging.getLogger()
+        logger.setLevel(self.default_log_level)
+        for handler in logger.handlers:
+            logger.removeHandler(handler)
+
+        if self.rich_logging:
+            # Avoid globally importing rich and stuffs if not necessary
+            import random  # noqa: PLC0415
+
+            import listeners  # noqa: PLC0415
+            import lookups  # noqa: PLC0415
+            from rich.color import ANSI_COLOR_NAMES  # noqa: PLC0415
+            from rich.default_styles import DEFAULT_STYLES  # noqa: PLC0415
+            from rich.style import Style  # noqa: PLC0415
+            from rich.text import Text  # noqa: PLC0415
+            from typing_extensions import override  # noqa: PLC0415
+
+            import openide  # noqa: PLC0415
+
+            # A bit hacky to manipulate DEFAULT_STYLES...
+            # NB: It does not work if rich.logging is imported before!
+            for log_level in self.custom_log_levels:
+                DEFAULT_STYLES[f'logging.level.{log_level.name.lower()}'] = (
+                    log_level.style or Style.null()
+                )
+
+            from rich.logging import RichHandler  # noqa: PLC0415
+
+            log_format = self.log_format or '{message}'
+            formatter = logging.Formatter(fmt=log_format, style='{', datefmt='[%X]')
+
+            rich_handler_kwargs = dict(self.rich_handler_kwargs or {})
+            rich_handler_kwargs.setdefault('rich_tracebacks', True)
+            rich_handler_kwargs.setdefault('tracebacks_suppress', (lookups, listeners, openide))
+
+            class CustomRichHandler(RichHandler):
+                def __init__(self, *args: Any, **kwargs: Any) -> None:
+                    self.__thread_styles: dict[str, Style] = {}
+                    super().__init__(*args, **kwargs)
+
+                @override
+                def render(
+                    self,
+                    *,
+                    record: LogRecord,
+                    traceback: Traceback | None,
+                    message_renderable: ConsoleRenderable,
+                ) -> ConsoleRenderable:
+                    output = super().render(
+                        record=record,
+                        traceback=traceback,
+                        message_renderable=message_renderable,
+                    )
+                    output = cast('Table', output)
+
+                    thread_name = record.threadName or ''
+                    if (thread_style := self.__thread_styles.get(thread_name)) is None:
+                        thread_style = Style(color=random.choice(tuple(ANSI_COLOR_NAMES.keys())))  # noqa: S311
+                        self.__thread_styles[thread_name] = thread_style
+
+                    output.add_column(style=thread_style, width=10)
+                    column = output.columns.pop()
+                    column._cells.append(Text(thread_name))
+
+                    target_index = 0  # 1 if self._log_render.show_time else 0
+                    output.columns.insert(target_index, column)
+                    for i in range(target_index, len(output.columns)):
+                        output.columns[i]._index = i
+
+                    return output
+
+            handler = CustomRichHandler(**rich_handler_kwargs)
+
+        else:
+            log_format = self.log_format or '{levelname:<7}: {threadName}: {name}: {message}'
+            formatter = logging.Formatter(fmt=log_format, style='{')
+            handler = logging.StreamHandler(sys.stdout)
+
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+
+
 class IDEApplication(metaclass=SingletonMeta):
-    def __init__(self, app_name: str | None = None) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        app_name: str | None = None,
+        *,
+        window_geometry: WindowGeometry | None = None,
+        log_options: LogOptions | None = None,
+    ) -> None:
+        self.__gui_started = False
 
         if app_name:
             self.__app_name = app_name
         else:
             self.__app_name = Path(sys.argv[0]).stem
 
-        self.__gui_started = False
+        self.__packages_lifecycle: set[PackageLifecycle] = set()
 
-        self.__setup_logger()
+        super().__init__()
+
+        log_options = log_options or LogOptions()
+        log_options.setup_logger()
 
         self._config = load_config(
             lambda package_name, _: _logger.info('Loading config for package %s', package_name),
         )
 
-        self.__packages_lifecycle: set[PackageLifecycle] = set()
+        self.__geometry = window_geometry or WindowGeometry()
 
     @property
     def app_name(self) -> str:
@@ -69,21 +232,6 @@ class IDEApplication(metaclass=SingletonMeta):
             return True
 
         return self.app_name in target_apps
-
-    def __setup_logger(self) -> None:
-        logging.basicConfig(level=logging.INFO)
-        logger = logging.getLogger()
-        logger.setLevel(logging.INFO)
-        for handler in logger.handlers:
-            logger.removeHandler(handler)
-
-        formatter = logging.Formatter(
-            fmt='{levelname:<7}: {threadName}: {name}: {message}',
-            style='{',
-        )
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(formatter)
-        logger.addHandler(handler)
 
     @property
     def config(self) -> Config:
@@ -148,7 +296,6 @@ class IDEApplication(metaclass=SingletonMeta):
         self.__gui_started = True
 
         # TODO: Set Look and feel
-        # TODO: Set window size
 
         QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, on=True)  # Avoids pesky warning
         self._qt_app = QApplication(sys.argv)
@@ -165,14 +312,10 @@ class IDEApplication(metaclass=SingletonMeta):
             self._main_window = WindowManager()  # pyright: ignore[reportAbstractUsage]
             if self._main_window is None:
                 msg = 'No WindowManager found. Are the services, config, and/or lookups setup correctly?'
-                raise RuntimeError(msg)
+                raise RuntimeError(msg)  # noqa: TRY301
             self._main_window.load()
 
-            # Temporary solution
-            geometry = self._main_window.screen().availableGeometry()
-            self._main_window.resize(geometry.width() / 3, geometry.height() / 2)
-
-            self._main_window.show()
+            self.__geometry.show_window(self._main_window)
 
             # Off to Qt
             self._qt_app.exec()
