@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 # System imports
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,7 +42,7 @@ def egg_info_writer(cmd: egg_info, basename: str, filename: str) -> None:
 
     config = RecursiveDict()
     for pkg in cmd.distribution.packages:  # For every sub-package discovered in this package
-        pkg_path = Path(pkg.replace('.', '/'))
+        pkg_path = Path(pkg.replace('.', os.sep))
         for module_file in pkg_path.glob('*.py'):  # For every .py file of this sub-pacakge
             file_config = parse_file(pkg, module_file)
 

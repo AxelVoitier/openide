@@ -8,6 +8,7 @@ from __future__ import annotations
 
 # System imports
 import contextlib
+import os
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,9 +49,12 @@ class OpenIDEYAMLBuildHook(BuildHookInterface):
         for file in self.build_config.builder.recurse_included_files():
             if not file.path.endswith('.py'):
                 continue
-            base_path = file.path.replace(file.relative_path, '').rstrip('/')
+            base_path = file.path.replace(file.relative_path, '').rstrip(os.sep)
             path = Path(file.path)
-            pkg = str(Path(file.distribution_path).parent).replace('/', '.')
+            pkg = str(Path(file.distribution_path).parent).replace(os.sep, '.')
+            if os.altsep:
+                base_path = base_path.rstrip(os.altsep)
+                pkg = pkg.replace(os.altsep, '.')
             file_config = parse_file(pkg, path, base_path)
 
             if file_config:
