@@ -246,9 +246,8 @@ class Location:
         main_window: QMainWindow,
         tab_position: int = -1,
     ) -> None:
-        assert component.assigned_id not in self.components, (
-            f'Trying to add a component with ID {component.assigned_id} that already exists'
-        )
+        if component.assigned_id in self.components:
+            return
 
         if self.KIND == 'central':
             self._add_central_top_component(component, main_window)
