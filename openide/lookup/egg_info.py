@@ -110,6 +110,8 @@ class EggInfoServiceResult(SimpleResult[T]):
     @override  # SimpleResult
     def all_items(self) -> Sequence[Item[T]]:
         if self._items is None:
-            self._items = tuple(item for item in self.lookup._content if item.issubclass(self.cls))
+            self._items = tuple(
+                item for item in self.lookup._content if item.issubclass(self.for_class)
+            )
 
         return self._items
