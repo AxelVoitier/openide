@@ -103,7 +103,10 @@ dependencies = [
 ]
 
 [tool.hatch.envs.lint.scripts]
+format = "ruff format openide tests examples"
+check-format = "ruff format --check openide tests examples"
 check = "ruff check openide tests examples"
+check-stats = "ruff check --statistics openide tests examples"
 
 [tool.hatch.envs.typing]
 dependencies = [
@@ -142,6 +145,43 @@ python = [
   "3.11",
   "3.12",
   "3.13",
+]
+
+[tool.hatch.envs.tests]
+dependencies = [
+  "pytest",
+  "pytest-cov",
+  "pytest-qt",
+]
+features = [
+  "cli",
+]
+
+[tool.hatch.envs.tests.scripts]
+run = "pytest --cov=openide --cov-report=term-missing tests {args}"
+run-x = "pytest --cov=openide --cov-report=term-missing -x tests {args}"
+
+[[tool.hatch.envs.tests.matrix]]
+python = [
+  "3.10",
+  "3.11",
+  "3.12",
+  "3.13",
+]
+
+[tool.hatch.envs.qa]
+template = "lint"
+python = "3.13"  # Match the latest Python in the typing and tests matrices.
+
+[tool.hatch.envs.qa.scripts]
+run = "hatch env run --force-continue -e {env_name} checks"
+checks = [
+  "check-format",
+  "check",
+  "check-stats",
+  "hatch run typing.py3.13:check-pyright",
+  "hatch run typing.py3.13:check-mypy",
+  "hatch run tests.py3.13:run",
 ]
 
 # [tool.hatch.envs.doc]
