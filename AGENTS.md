@@ -20,15 +20,15 @@
   elegant way to fix a problem rather than just trying to workaround it. That does
   typically mean that sometimes you will have to change the public API.
 
-## Documentation
+## Documentation changes
 
-- Read the relevant documentation and specs before changing behaviour or terminology.
-- Update documentation when public behaviour or agreed terminology changes. Follow
-  Diátaxis and use simple British English and slop-monster skills.
-- The documentation website use Zensical engine. Make sure you make good use of
-  its own authoring tools (eg. admonitions).
-- If the docs and implementation disagree, raise the specific question rather than
-  treating the implementation as the intended contract.
+- Read the relevant documentation and specifications before changing public behaviour, interfaces or terminology.
+- Keep documentation consistent with changes to public behaviour, configuration, interfaces, intended usage and agreed terminology.
+- Use the installed Diátaxis `write-doc` skill in **update mode** for incremental documentation changes. Preserve the existing documentation architecture and classification. Do not initiate a documentation survey or planning workflow for routine maintenance.
+- Apply the shared documentation voice when writing new content. Review the affected passages and their surrounding context before finishing, following the skill's editorial review instructions.
+- Keep documentation changes proportional to the implementation changes. Preserve useful existing material and avoid unrelated rewrites.
+- The documentation website uses Zensical. Make appropriate use of its authoring features, such as admonitions, content tabs and cross-references, where they improve understanding.
+- If the documentation, specifications and implementation disagree, raise the specific discrepancy rather than assuming that the implementation defines the intended contract.
 
 ## Domain docs and specs
 
@@ -57,7 +57,9 @@ decisions and lessons, and follow its save mode before recording anything. Use t
 
 ## Committing
 
-Stage only the changes for the task and propose a detailed commit message. Do not commit.
+Stage only the changes for the task and propose a detailed commit message.
+Do not commit. This is particularly true for the implement skill that says to commit: DO NOT COMMIT.
+Only commit on the brain are allowed.
 
 ## Agent skills
 

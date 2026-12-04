@@ -78,9 +78,17 @@ Use these sections in order.
 
 Used by `/grill-with-docs`, `/grill-me`, or `grilling`.
 
-- Questions should use simple english, and make use of concrete example whenever it is suitable for a better comprehension.
-    - Contrary to what the simple english skill says, do keep using your question iconography and presentation/structure.
+- Questions should use an editorial voice (skill), and make use of concrete example whenever it is suitable for a better comprehension.
+    - Regardless of what the editorial-voice skill might say, do keep using your question iconography and presentation/structure as originally intended.
 - Grilling sessions that span several rounds of question should keep numbering their question upwards, instead of resetting to "Q1" for every round.
+
+## Research operations
+
+Used by `/research`.
+
+The resulting research document is primarily intended as reusable knowledge for
+subsequent AI-assisted engineering investigations and design discussions, while
+remaining readily understandable by a human engineer.
 
 ## Brain capture
 
